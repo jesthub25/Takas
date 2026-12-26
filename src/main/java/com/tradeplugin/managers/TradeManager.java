@@ -342,8 +342,9 @@ public final class TradeManager {
         if (p.equals(leaving)) {
             ItemStack cursor = takeCursor(p);
             if (toInventory) {
-                give(p, items);
-                give(p, cursor);
+                // keepInventory ile ölen oyuncu burada "ölü"dür ama envanteri korunur
+                addToInventory(p, items);
+                addToInventory(p, cursor);
             } else {
                 drop(p, items);
                 drop(p, cursor);
@@ -371,13 +372,14 @@ public final class TradeManager {
         return cursor;
     }
 
-    /** Envantere ekler; sığmayan (veya oyuncu ölüyse hepsi) ayağının dibine düşer. */
+    /** Itemleri verir; oyuncu ölüyse envanteri silinebileceği için yere bırakır. */
     private static void give(Player p, ItemStack... items) {
-        if (p.isDead()) {
-            drop(p, items);
-            return;
-        }
-        if (items == null) return;
+        if (p.isDead()) drop(p, items);
+        else addToInventory(p, items);
+    }
+
+    /** Envantere ekler; sığmayan ayağının dibine düşer. */
+    private static void addToInventory(Player p, ItemStack... items) {
         for (ItemStack item : items) {
             if (item == null) continue;
             for (ItemStack rest : p.getInventory().addItem(item.clone()).values()) drop(p, rest);
@@ -385,7 +387,6 @@ public final class TradeManager {
     }
 
     private static void drop(Player p, ItemStack... items) {
-        if (items == null) return;
         for (ItemStack item : items) {
             if (item != null) p.getWorld().dropItemNaturally(p.getLocation(), item.clone());
         }

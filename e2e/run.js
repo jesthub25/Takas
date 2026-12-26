@@ -178,7 +178,19 @@ async function openTrade () {
 async function give (n, item, c) { con(`give ${n} ${item} ${c}`); await sleep(200) }
 
 // ── Senaryolar ────────────────────────────────────────────────────────
+const cfgFile = path.join(dir, 'plugins', 'TradePlugin', 'config.yml')
 const tests = {
+  async 'eski config korunur, eksik ayarlar eklenir, bozuk config silinmez' () {
+    const c = fs.readFileSync(cfgFile, 'utf8')
+    for (const part of ['OZEL', 'countdown-seconds: 2', 'require-inventory-space: true', 'keep-days: 0', 'no-space:']) {
+      if (!c.includes(part)) throw new Error('config icinde yok: ' + part)
+    }
+    fs.writeFileSync(cfgFile, c + '\n  bozuk: "kapanmamis\n')
+    ali.say('/trade reload'); await ali.waitMsg(/OZEL.*eski ayarlar korundu/)
+    if (!fs.readFileSync(cfgFile, 'utf8').includes('kapanmamis')) throw new Error('bozuk config ezildi')
+    fs.writeFileSync(cfgFile, c)
+    ali.say('/trade reload'); await ali.waitMsg(/OZEL.*yeniden yüklendi/)
+  },
   async 'normal takas tamamlanir, menude cam yok' () {
     await give('Ali', 'diamond', 5); await give('Veli', 'emerald', 3)
     await openTrade()
@@ -356,6 +368,7 @@ async function main () {
   let bad = 0
   for (const [name, fn] of Object.entries(tests)) {
     if (only && !name.includes(only)) continue
+    const from = log.length
     try {
       await reset()
       await fn()
@@ -363,13 +376,14 @@ async function main () {
     } catch (e) {
       bad++
       console.log('KALDI ', name, '->', e.message)
+      console.log(log.slice(from).split('\n').slice(-60).map(l => '    | ' + l).join('\n'))
       if (!proc) break
       for (const p of [ali, veli]) if (!p.bot || p.bot._client.ended) await p.join().catch(() => {})
     }
   }
   // Eklentiden gelen hata var mi?
   const lines = log.split('\n')
-  const err = lines.filter((l, i) => /at com\.tradeplugin|Could not pass event .* TradePlugin|TradePlugin.*(Exception|Error)|(ERROR|SEVERE)\]?.*\[TradePlugin\]/.test(l))
+  const err = lines.filter(l => !/config\.yml okunamad/.test(l) && /at (TradePlugin.*\/\/)?com\.tradeplugin|Could not pass event .* TradePlugin|TradePlugin.*(Exception|Error)|(ERROR|SEVERE)\]?.*\[TradePlugin\]/.test(l))
   if (err.length) { bad++; console.log('KALDI  konsolda eklenti hatasi:\n' + err.slice(0, 15).join('\n')) } else console.log('GECTI  konsolda eklenti hatasi yok')
   console.log('--- eklenti konsol ciktisi'); console.log(lines.filter(l => /\[TradePlugin\]/.test(l)).slice(0, 12).join('\n'))
   if (bad) { console.log('--- son log'); console.log(lines.slice(-40).join('\n')) }
