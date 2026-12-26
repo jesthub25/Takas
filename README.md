@@ -4,13 +4,18 @@ Oyuncular arası güvenli takas sistemi ve takas geçmişi menüsü.
 
 **Uyumluluk:** Spigot / Paper / Purpur **1.16.5 – 1.21.x** · Java 8+ · Ek bağımlılık yok
 
+Her değişiklik GitHub Actions'ta gerçek sunucularda (Paper 1.16.5, 1.20.4, 1.21.1, 1.21.11 · Purpur 1.18.2 · Spigot 1.21.11)
+iki bot oyuncuyla otomatik test edilir: `e2e/`
+
 ## Özellikler
 
 - `/trade <oyuncu>` ile sohbette tıklanabilir **Kabul Et / Reddet** butonlu istek
 - 3x3 sol bölge (senin itemlerin) / 3x3 sağ bölge (karşı taraf), canlı senkron
 - İki taraf onaylayınca geri sayım; item değişirse onaylar ve geri sayım otomatik sıfırlanır
 - Geri sayım sırasında onay butonuna basarak durdurma, **İptal** butonu
-- Menü kapanırsa / oyuncu çıkarsa / eklenti kapanırsa itemler sahiplerine iade edilir
+- Menü kapanırsa / oyuncu ölürse veya çıkarsa / sunucu kapanırsa itemler sahiplerine iade edilir
+- Alacağı itemler envanterine sığmıyorsa takas başlamaz, item yere düşmez
+- İkisi de birbirine `/trade` yazarsa takas doğrudan başlar
 - `/tradelog [oyuncu]` sayfalı takas geçmişi + her takasın item detayı
 - Tüm menülerde dolgu camı yok — boş slotlar gerçekten boş
 - Tüm mesajlar `config.yml` üzerinden düzenlenebilir
@@ -33,7 +38,27 @@ trade:
   allow-cross-world: false
   countdown-seconds: 5
   request-timeout-seconds: 30
+  request-cooldown-seconds: 3
+  require-inventory-space: true
+log:
+  keep-days: 0                # 0 = kayıtları hiç silme
 ```
+
+Eklenti güncellenince yeni ayarlar `config.yml`'ye kendiliğinden eklenir, senin değerlerin korunur.
+
+## 1.2.0'da düzeltilenler
+
+- **Item kaybı:** Takas sırasında ölen oyuncunun koyduğu itemler siliniyordu. Artık ölüm yerine düşüyor
+  (`keepInventory` açıksa envanterine dönüyor).
+- **Dolandırma açığı:** Karşı taraf onayladıktan sonra aynı anda item çekip onaylayınca takas tamamlanıyordu.
+- Başka bir eklentinin yasakladığı (bağlı/kilitli) item shift+tık ile takasa konabiliyordu.
+- 1.16'da takas kapanınca imleçteki item yere düşüyordu; artık envantere dönüyor.
+- İki taraf da boşken takas tamamlanabiliyordu.
+- `/trade toggle` tercihi sunucu yeniden başlayınca sıfırlanıyordu.
+- Shift+tık yarım yığınları tamamlıyor; başka eklenti menüyü engellerse oyuncu "takasta" takılı kalmıyor.
+- Bozuk `config.yml` ile `/trade reload` yapılınca eski ayarlar korunuyor.
+- **Performans:** Veritabanı işleri tamamen ayrı thread'de, takas dışı sandık tıklamaları anında eleniyor,
+  ayarlar ve mesajlar bellekte tutuluyor.
 
 ## 1.1.0'da düzeltilenler
 
@@ -55,4 +80,4 @@ trade:
 mvn clean package
 ```
 
-Çıktı: `target/TradePlugin-1.1.0.jar`
+Çıktı: `target/TradePlugin-1.2.0.jar`

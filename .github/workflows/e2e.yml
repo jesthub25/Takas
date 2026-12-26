@@ -3,7 +3,7 @@ name: Sunucu testi
 # Eklentiyi gerçek sunucularda iki bot oyuncuyla test eder (takas, dupe, ölüm, çıkış, yeniden başlatma...)
 on:
   push:
-    branches: [ main, 'v1.*' ]
+    branches: [ main ]
   pull_request:
   workflow_dispatch:
 
