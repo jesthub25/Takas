@@ -175,6 +175,20 @@ async function openTrade () {
   await until(() => ali.win && veli.win, 'takas menusu acilmasi')
   await sleep(300)
 }
+// /reload; yeni Paper surumlerinde kaldirildigi icin orada tam yeniden baslatma
+async function reloadServer () {
+  const m = await ask('reload confirm', /Reload complete|Incorrect argument|Unknown( or incomplete)? command/i, 60000)
+  if (/complete$/i.test(m[0])) return sleep(1200)
+  await restart()
+}
+async function restart () {
+  await stopServer(); await sleep(500)
+  log += '\n=== YENIDEN BASLATMA ===\n'
+  const from = log.length
+  startServer().catch(() => {})
+  await waitLog(/Done \(/, from, 200000)
+  await ali.join(); await veli.join()
+}
 async function give (n, item, c) { con(`give ${n} ${item} ${c}`); await sleep(200) }
 
 // ── Senaryolar ────────────────────────────────────────────────────────
@@ -256,9 +270,16 @@ const tests = {
   async 'takas sirasinda olen oyuncunun itemleri kaybolmaz' () {
     await give('Ali', 'diamond', 5); await give('Veli', 'emerald', 3)
     await openTrade(); await ali.offer('diamond'); await veli.offer('emerald')
-    con('kill Ali'); await sleep(2000)
-    con('tp Ali Veli'); await sleep(3500)
-    eq(await total('diamond'), 5, 'toplam elmas'); eq(await count('Veli', 'emerald'), 3, 'Veli zumrut')
+    // Itemler yere rastgele sacilir: 6 kez dene, her seferinde yerdekileri Veli'nin ustune topla
+    for (let i = 1; i <= 6; i++) {
+      con('kill Ali'); await sleep(1500)
+      for (let k = 0; k < 6 && await total('diamond') !== 5; k++) { con('tp @e[type=item] Veli'); await sleep(700) }
+      eq(await total('diamond'), 5, `${i}. olum: toplam elmas`); eq(await count('Veli', 'emerald'), 3, 'Veli zumrut')
+      if (i === 6) break
+      await reset()
+      await give('Ali', 'diamond', 5); await give('Veli', 'emerald', 3)
+      await openTrade(); await ali.offer('diamond'); await veli.offer('emerald')
+    }
   },
   async 'olum + keepInventory: itemler envantere doner' () {
     con('gamerule keepInventory true'); con('gamerule keep_inventory true')
@@ -336,11 +357,10 @@ const tests = {
   async 'eklenti yenilenince itemler geri gelir, toggle ve gecmis korunur' () {
     await give('Ali', 'diamond', 5)
     await openTrade(); await ali.offer('diamond')
-    await ask('reload confirm', /Reload complete/i, 60000)
-    await sleep(1200)
+    await reloadServer()
     eq(await count('Ali', 'diamond'), 5, 'Ali elmas')
     veli.msgs.length = 0; veli.say('/trade toggle'); await veli.waitMsg(/KAPALI/)
-    await ask('reload confirm', /Reload complete/i, 60000); await sleep(1200)
+    await reloadServer()
     ali.msgs.length = 0; ali.say('/trade Veli'); await ali.waitMsg(/kapatmış/)
     veli.say('/trade toggle'); await veli.waitMsg(/AÇIK/)
     ali.say('/tradelog Veli'); await until(() => ali.win && ali.item(0) === 'book', 'gecmis')
@@ -348,12 +368,7 @@ const tests = {
   async 'sunucu kapanirken acik takasin itemleri kaydedilir' () {
     await give('Ali', 'diamond', 5); await give('Veli', 'emerald', 3)
     await openTrade(); await ali.offer('diamond'); await veli.offer('emerald')
-    await stopServer(); await sleep(500)
-    log += '\n=== YENIDEN BASLATMA ===\n'
-    const from = log.length
-    startServer().catch(() => {})
-    await waitLog(/Done \(/, from, 200000)
-    await ali.join(); await veli.join()
+    await restart()
     eq(await count('Ali', 'diamond'), 5, 'Ali elmas'); eq(await count('Veli', 'emerald'), 3, 'Veli zumrut')
   }
 }
