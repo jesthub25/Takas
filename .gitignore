@@ -8,3 +8,7 @@ build/
 .DS_Store
 Thumbs.db
 dependency-reduced-pom.xml
+e2e/node_modules/
+e2e/server-run/
+e2e/*.jar
+e2e/package-lock.json

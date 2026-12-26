@@ -1,0 +1,7 @@
+{
+  "name": "takas-e2e",
+  "private": true,
+  "description": "TradePlugin'i gercek sunucuda iki bot oyuncuyla test eder",
+  "scripts": { "test": "node run.js" },
+  "dependencies": { "mineflayer": "4.39.1" }
+}
