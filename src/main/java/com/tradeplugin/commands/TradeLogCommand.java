@@ -4,19 +4,16 @@ import com.tradeplugin.TradePlugin;
 import com.tradeplugin.gui.TradeLogGUI;
 import com.tradeplugin.util.Msg;
 import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
-import org.bukkit.command.TabCompleter;
+import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
-/**
- * /tradelog [oyuncu]
- * DB sorgusu async, menü oluşturma/açma main thread.
- */
-public class TradeLogCommand implements CommandExecutor, TabCompleter {
+/** /tradelog [oyuncu] */
+public final class TradeLogCommand implements TabExecutor {
 
     private final TradePlugin plugin;
 
@@ -30,46 +27,24 @@ public class TradeLogCommand implements CommandExecutor, TabCompleter {
             Msg.send(sender, "only-players", "&cBu komutu sadece oyuncular kullanabilir.");
             return true;
         }
-        final Player player = (Player) sender;
-
+        Player player = (Player) sender;
         if (!player.hasPermission("tradeplugin.tradelog")) {
             Msg.send(player, "no-permission", "&cBu komutu kullanma izniniz yok.");
             return true;
         }
-
-        final String filter = args.length >= 1 ? args[0] : null;
+        if (args.length > 1 || (args.length == 1 && args[0].length() > 32)) {
+            Msg.send(player, "usage-log", "&eKullanım: &f/tradelog [oyuncu]");
+            return true;
+        }
         Msg.send(player, "log-loading", "&eTakas geçmişi yükleniyor...");
-
-        final TradeLogGUI gui = new TradeLogGUI(plugin, player, filter);
-        gui.tryLock();
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
-            try {
-                gui.fetchData();
-            } catch (Throwable t) {
-                plugin.getLogger().warning("Takas geçmişi yüklenemedi: " + t.getMessage());
-            }
-            plugin.getServer().getScheduler().runTask(plugin, () -> {
-                try {
-                    if (!player.isOnline()) return;
-                    gui.rebuildInventory();
-                    gui.open();
-                } finally {
-                    gui.unlock();
-                }
-            });
-        });
+        new TradeLogGUI(plugin, player, args.length == 1 ? args[0] : null).load(0);
         return true;
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> list = new ArrayList<>();
-        if (args.length == 1) {
-            String input = args[0].toLowerCase();
-            for (Player p : plugin.getServer().getOnlinePlayers()) {
-                if (p.getName().toLowerCase().startsWith(input)) list.add(p.getName());
-            }
-        }
+        if (args.length == 1) TradeCommand.addPlayers(list, sender, args[0].toLowerCase(Locale.ROOT), true);
         return list;
     }
 }

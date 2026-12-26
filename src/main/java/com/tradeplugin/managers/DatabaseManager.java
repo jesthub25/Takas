@@ -2,6 +2,7 @@ package com.tradeplugin.managers;
 
 import com.tradeplugin.TradePlugin;
 import com.tradeplugin.models.TradeRecord;
+import com.tradeplugin.models.TradeSession;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.io.BukkitObjectInputStream;
 import org.bukkit.util.io.BukkitObjectOutputStream;
@@ -9,7 +10,6 @@ import org.bukkit.util.io.BukkitObjectOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -20,74 +20,71 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 /**
- * SQLite veritabanı yöneticisi.
+ * SQLite takas geçmişi.
  *
- * - SQLite sürücüsü Spigot/Paper/Purpur sunucu jar'ında zaten bulunur (shade/relocate YOK;
- *   relocate edilen sqlite-jdbc native JNI bağlantısını bozar).
- * - Yazmalar tek thread'li executor'da, tüm erişim connectionLock ile senkron.
+ * Açılış dışında bağlantıya yalnızca tek bir DB thread'i dokunur: ana thread hiç beklemez,
+ * kilit gerekmez. Sürücü sunucunun kendi jar'ından gelir (relocate edilirse native kısmı bozulur).
  */
-public class DatabaseManager {
+public final class DatabaseManager {
+
+    /** Bir sayfa takas kaydı. */
+    public static final class Page {
+        public final List<TradeRecord> records;
+        public final int index;
+        public final int pageCount;
+        public final int total;
+
+        Page(List<TradeRecord> records, int index, int pageCount, int total) {
+            this.records = records;
+            this.index = index;
+            this.pageCount = pageCount;
+            this.total = total;
+        }
+    }
+
+    private static final String FILTER = " WHERE LOWER(player1_name)=LOWER(?) OR LOWER(player2_name)=LOWER(?)";
 
     private final TradePlugin plugin;
-    private final String dbPath;
-    private Connection connection;
-
-    private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor(r -> {
+    private final String url;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "TradePlugin-DB");
         t.setDaemon(true);
         return t;
     });
-
-    private final Object connectionLock = new Object();
+    private Connection connection;
 
     public DatabaseManager(TradePlugin plugin) {
         this.plugin = plugin;
-        this.dbPath = plugin.getDataFolder().getAbsolutePath() + File.separator + "trades.db";
+        this.url = "jdbc:sqlite:" + new File(plugin.getDataFolder(), "trades.db").getAbsolutePath();
     }
 
-    // ── Başlatma ────────────────────────────────────────────────────────
+    // ── Açılış / kapanış ────────────────────────────────────────────────
 
     /** @return başarılıysa true */
-    public boolean initialize() {
+    public boolean open() {
         try {
             Class.forName("org.sqlite.JDBC");
+            connect();
+            return true;
         } catch (ClassNotFoundException e) {
-            plugin.getLogger().severe("SQLite JDBC sürücüsü bulunamadı! (org.sqlite.JDBC)");
-            return false;
+            plugin.getLogger().severe("SQLite sürücüsü sunucuda bulunamadı (org.sqlite.JDBC).");
+        } catch (SQLException e) {
+            plugin.getLogger().log(Level.SEVERE, "Veritabanı açılamadı:", e);
         }
-        if (!plugin.getDataFolder().exists() && !plugin.getDataFolder().mkdirs()) {
-            plugin.getLogger().severe("Eklenti klasörü oluşturulamadı: " + plugin.getDataFolder());
-            return false;
-        }
-        synchronized (connectionLock) {
-            try {
-                connection = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
-                applyPragmas();
-                createTables();
-                plugin.getLogger().info("Veritabanı bağlandı: " + dbPath);
-                return true;
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Veritabanı bağlantı hatası:", e);
-                return false;
-            }
-        }
+        return false;
     }
 
-    private void applyPragmas() throws SQLException {
+    private void connect() throws SQLException {
+        connection = DriverManager.getConnection(url);
         try (Statement st = connection.createStatement()) {
-            st.execute("PRAGMA journal_mode=WAL;");
-            st.execute("PRAGMA synchronous=NORMAL;");
-            st.execute("PRAGMA busy_timeout=5000;");
-            st.execute("PRAGMA temp_store=MEMORY;");
-        }
-    }
-
-    private void createTables() throws SQLException {
-        try (Statement st = connection.createStatement()) {
+            st.execute("PRAGMA busy_timeout=5000");
+            st.execute("PRAGMA journal_mode=WAL");
+            st.execute("PRAGMA synchronous=NORMAL");
             st.execute("CREATE TABLE IF NOT EXISTS trades ("
                     + "id            INTEGER PRIMARY KEY AUTOINCREMENT,"
                     + "player1_uuid  TEXT    NOT NULL,"
@@ -96,245 +93,177 @@ public class DatabaseManager {
                     + "player2_name  TEXT    NOT NULL,"
                     + "player1_items BLOB,"
                     + "player2_items BLOB,"
-                    + "timestamp     INTEGER NOT NULL"
-                    + ");");
-            st.execute("CREATE INDEX IF NOT EXISTS idx_p1_name   ON trades(LOWER(player1_name));");
-            st.execute("CREATE INDEX IF NOT EXISTS idx_p2_name   ON trades(LOWER(player2_name));");
-            st.execute("CREATE INDEX IF NOT EXISTS idx_timestamp ON trades(timestamp);");
+                    + "timestamp     INTEGER NOT NULL)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_p1_name   ON trades(LOWER(player1_name))");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_p2_name   ON trades(LOWER(player2_name))");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_timestamp ON trades(timestamp)");
         }
     }
 
-    /** connectionLock içinde çağrılmalı. */
-    private boolean ensureConnection() {
+    private Connection connection() throws SQLException {
+        if (connection == null || connection.isClosed()) connect();
+        return connection;
+    }
+
+    /** İşi DB thread'ine verir. @return eklenti kapanıyorsa false */
+    public boolean async(Runnable job) {
         try {
-            if (connection != null && !connection.isClosed()) return true;
-            plugin.getLogger().warning("DB bağlantısı kopmuş, yeniden bağlanılıyor...");
-            connection = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
-            applyPragmas();
-            createTables();
+            executor.execute(() -> {
+                try {
+                    job.run();
+                } catch (Throwable t) {
+                    plugin.getLogger().log(Level.SEVERE, "Veritabanı işlemi başarısız:", t);
+                }
+            });
             return true;
-        } catch (SQLException e) {
-            plugin.getLogger().log(Level.SEVERE, "DB yeniden bağlantı hatası:", e);
+        } catch (RejectedExecutionException e) {
             return false;
+        }
+    }
+
+    public void close() {
+        executor.shutdown();
+        try {
+            if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
+                plugin.getLogger().warning("Veritabanı 10 saniyede kapanmadı, zorla kapatılıyor.");
+                executor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+        try {
+            if (connection != null) connection.close();
+        } catch (SQLException e) {
+            plugin.getLogger().log(Level.WARNING, "Veritabanı kapatılamadı:", e);
         }
     }
 
     // ── Yazma ───────────────────────────────────────────────────────────
 
-    /** Main thread'de serialize eder, yazmayı DB thread'ine bırakır. */
-    public void saveTrade(final String p1UUID, final String p1Name, final String p2UUID, final String p2Name,
-                          ItemStack[] p1Items, ItemStack[] p2Items) {
-        final byte[] p1Bytes = serializeItems(p1Items);
-        final byte[] p2Bytes = serializeItems(p2Items);
-        final long ts = System.currentTimeMillis();
-
-        try {
-            dbExecutor.submit(() -> {
-                synchronized (connectionLock) {
-                    if (!ensureConnection()) return;
-                    String sql = "INSERT INTO trades "
-                            + "(player1_uuid,player1_name,player2_uuid,player2_name,player1_items,player2_items,timestamp) "
-                            + "VALUES (?,?,?,?,?,?,?)";
-                    try (PreparedStatement ps = connection.prepareStatement(sql)) {
-                        ps.setString(1, p1UUID);
-                        ps.setString(2, p1Name);
-                        ps.setString(3, p2UUID);
-                        ps.setString(4, p2Name);
-                        ps.setBytes(5, p1Bytes);
-                        ps.setBytes(6, p2Bytes);
-                        ps.setLong(7, ts);
-                        ps.executeUpdate();
-                    } catch (SQLException e) {
-                        plugin.getLogger().log(Level.SEVERE, "Takas kaydedilemedi:", e);
-                    }
-                }
-            });
-        } catch (java.util.concurrent.RejectedExecutionException e) {
-            plugin.getLogger().warning("DB kapanıyor, takas kaydı atlandı: " + p1Name + " <-> " + p2Name);
-        }
-    }
-
-    // ── Okuma (async thread'den çağrılır) ───────────────────────────────
-
-    public List<TradeRecord> getAllTrades(int page, int pageSize) {
-        List<TradeRecord> records = new ArrayList<>();
-        synchronized (connectionLock) {
-            if (!ensureConnection()) return records;
-            String sql = "SELECT id,player1_uuid,player1_name,player2_uuid,player2_name,timestamp "
-                    + "FROM trades ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?";
-            try (PreparedStatement ps = connection.prepareStatement(sql)) {
-                ps.setInt(1, pageSize);
-                ps.setInt(2, page * pageSize);
-                fillRecords(ps, records);
+    /** Tamamlanan takası kaydeder. Diziler artık değiştirilmeyen kopyalar olmalıdır. */
+    public void saveTrade(TradeSession s, ItemStack[] items1, ItemStack[] items2) {
+        final long now = System.currentTimeMillis();
+        boolean queued = async(() -> {
+            byte[] blob1 = serialize(items1);
+            byte[] blob2 = serialize(items2);
+            try (PreparedStatement ps = connection().prepareStatement("INSERT INTO trades "
+                    + "(player1_uuid,player1_name,player2_uuid,player2_name,player1_items,player2_items,timestamp) "
+                    + "VALUES (?,?,?,?,?,?,?)")) {
+                ps.setString(1, s.getPlayer1UUID().toString());
+                ps.setString(2, s.getPlayer1Name());
+                ps.setString(3, s.getPlayer2UUID().toString());
+                ps.setString(4, s.getPlayer2Name());
+                ps.setBytes(5, blob1);
+                ps.setBytes(6, blob2);
+                ps.setLong(7, now);
+                ps.executeUpdate();
             } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Takas listesi alınamadı:", e);
+                plugin.getLogger().log(Level.SEVERE, "Takas kaydedilemedi: "
+                        + s.getPlayer1Name() + " <-> " + s.getPlayer2Name(), e);
             }
-        }
-        return records;
+        });
+        if (!queued) plugin.getLogger().warning("Eklenti kapanıyor, takas geçmişe yazılamadı.");
     }
 
-    public List<TradeRecord> getPlayerTrades(String playerName, int page, int pageSize) {
-        List<TradeRecord> records = new ArrayList<>();
-        synchronized (connectionLock) {
-            if (!ensureConnection()) return records;
-            String sql = "SELECT id,player1_uuid,player1_name,player2_uuid,player2_name,timestamp "
-                    + "FROM trades WHERE LOWER(player1_name)=LOWER(?) OR LOWER(player2_name)=LOWER(?) "
-                    + "ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?";
-            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+    /** Belirtilen günden eski kayıtları siler (0 = hiç silme). */
+    public void purgeOlderThan(int days) {
+        if (days <= 0) return;
+        async(() -> {
+            try (PreparedStatement ps = connection().prepareStatement("DELETE FROM trades WHERE timestamp < ?")) {
+                ps.setLong(1, System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days));
+                int n = ps.executeUpdate();
+                if (n > 0) plugin.getLogger().info(days + " günden eski " + n + " takas kaydı silindi.");
+            } catch (SQLException e) {
+                plugin.getLogger().log(Level.WARNING, "Eski kayıtlar silinemedi:", e);
+            }
+        });
+    }
+
+    // ── Okuma (yalnızca async() içinden çağrılır) ───────────────────────
+
+    public Page loadPage(String playerName, int wantedPage, int pageSize) throws SQLException {
+        String where = playerName == null ? "" : FILTER;
+        int total = 0;
+        try (PreparedStatement ps = connection().prepareStatement("SELECT COUNT(*) FROM trades" + where)) {
+            if (playerName != null) {
                 ps.setString(1, playerName);
                 ps.setString(2, playerName);
-                ps.setInt(3, pageSize);
-                ps.setInt(4, page * pageSize);
-                fillRecords(ps, records);
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Oyuncu takas listesi alınamadı:", e);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) total = rs.getInt(1);
             }
         }
-        return records;
+        int pages = Math.max(1, (total + pageSize - 1) / pageSize);
+        int page = Math.max(0, Math.min(wantedPage, pages - 1));
+
+        List<TradeRecord> list = new ArrayList<>();
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT id,player1_name,player2_name,timestamp FROM trades" + where
+                        + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")) {
+            int i = 1;
+            if (playerName != null) {
+                ps.setString(i++, playerName);
+                ps.setString(i++, playerName);
+            }
+            ps.setInt(i++, pageSize);
+            ps.setInt(i, page * pageSize);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) list.add(record(rs, null, null));
+            }
+        }
+        return new Page(list, page, pages, total);
     }
 
-    private void fillRecords(PreparedStatement ps, List<TradeRecord> out) throws SQLException {
-        try (ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                out.add(new TradeRecord(
-                        rs.getInt("id"),
-                        rs.getString("player1_name"),
-                        rs.getString("player2_name"),
-                        rs.getString("player1_uuid"),
-                        rs.getString("player2_uuid"),
-                        rs.getLong("timestamp")));
+    /** @return itemleriyle birlikte kayıt, yoksa null */
+    public TradeRecord loadDetail(int id) throws SQLException {
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT id,player1_name,player2_name,timestamp,player1_items,player2_items FROM trades WHERE id=?")) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return record(rs, deserialize(rs.getBytes(5)), deserialize(rs.getBytes(6)));
             }
         }
     }
 
-    public TradeRecord getTradeDetail(int tradeId) {
-        byte[] p1 = null;
-        byte[] p2 = null;
-        TradeRecord r = null;
-        synchronized (connectionLock) {
-            if (!ensureConnection()) return null;
-            String sql = "SELECT id,player1_uuid,player1_name,player2_uuid,player2_name,"
-                    + "player1_items,player2_items,timestamp FROM trades WHERE id=?";
-            try (PreparedStatement ps = connection.prepareStatement(sql)) {
-                ps.setInt(1, tradeId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        r = new TradeRecord(
-                                rs.getInt("id"),
-                                rs.getString("player1_name"),
-                                rs.getString("player2_name"),
-                                rs.getString("player1_uuid"),
-                                rs.getString("player2_uuid"),
-                                rs.getLong("timestamp"));
-                        p1 = rs.getBytes("player1_items");
-                        p2 = rs.getBytes("player2_items");
-                    }
-                }
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Takas detayı alınamadı:", e);
-                return null;
-            }
-        }
-        if (r != null) {
-            r.setPlayer1Items(deserializeItems(p1));
-            r.setPlayer2Items(deserializeItems(p2));
-        }
-        return r;
+    private static TradeRecord record(ResultSet rs, List<ItemStack> i1, List<ItemStack> i2) throws SQLException {
+        return new TradeRecord(rs.getInt(1), rs.getString(2), rs.getString(3), rs.getLong(4), i1, i2);
     }
 
-    public int getTotalTradeCount() {
-        synchronized (connectionLock) {
-            if (!ensureConnection()) return 0;
-            try (Statement st = connection.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM trades")) {
-                if (rs.next()) return rs.getInt(1);
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Toplam sayım hatası:", e);
-            }
-        }
-        return 0;
-    }
+    // ── Item <-> byte[] (biçim önceki sürümlerle aynı) ──────────────────
 
-    public int getPlayerTradeCount(String playerName) {
-        synchronized (connectionLock) {
-            if (!ensureConnection()) return 0;
-            String sql = "SELECT COUNT(*) FROM trades WHERE LOWER(player1_name)=LOWER(?) OR LOWER(player2_name)=LOWER(?)";
-            try (PreparedStatement ps = connection.prepareStatement(sql)) {
-                ps.setString(1, playerName);
-                ps.setString(2, playerName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) return rs.getInt(1);
-                }
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Oyuncu sayım hatası:", e);
-            }
-        }
-        return 0;
-    }
-
-    // ── Serialization ───────────────────────────────────────────────────
-
-    public byte[] serializeItems(ItemStack[] items) {
-        if (items == null) return new byte[0];
+    private byte[] serialize(ItemStack[] items) {
         int count = 0;
         for (ItemStack it : items) if (it != null) count++;
-
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
-             BukkitObjectOutputStream boos = new BukkitObjectOutputStream(baos)) {
-            boos.writeInt(count);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (BukkitObjectOutputStream out = new BukkitObjectOutputStream(bytes)) {
+            out.writeInt(count);
             for (int i = 0; i < items.length; i++) {
-                if (items[i] != null) {
-                    boos.writeInt(i);
-                    boos.writeObject(items[i]);
-                }
+                if (items[i] == null) continue;
+                out.writeInt(i);
+                out.writeObject(items[i]);
             }
-            boos.flush();
-            return baos.toByteArray();
-        } catch (IOException e) {
-            plugin.getLogger().log(Level.WARNING, "Item serialize hatası:", e);
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Takas itemleri geçmişe yazılamadı:", e);
             return new byte[0];
         }
+        return bytes.toByteArray();
     }
 
-    public List<ItemStack> deserializeItems(byte[] data) {
+    private List<ItemStack> deserialize(byte[] data) {
         List<ItemStack> items = new ArrayList<>();
         if (data == null || data.length == 0) return items;
-        try (ByteArrayInputStream bais = new ByteArrayInputStream(data);
-             BukkitObjectInputStream bois = new BukkitObjectInputStream(bais)) {
-            int count = bois.readInt();
+        try (BukkitObjectInputStream in = new BukkitObjectInputStream(new ByteArrayInputStream(data))) {
+            int count = in.readInt();
             for (int i = 0; i < count; i++) {
-                bois.readInt(); // slot index
-                Object obj = bois.readObject();
-                if (obj instanceof ItemStack) items.add((ItemStack) obj);
+                in.readInt(); // slot
+                Object o = in.readObject();
+                if (o instanceof ItemStack) items.add((ItemStack) o);
             }
-        } catch (IOException | ClassNotFoundException e) {
-            plugin.getLogger().log(Level.WARNING, "Item deserialize hatası:", e);
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Takas itemleri okunamadı:", e);
         }
         return items;
-    }
-
-    // ── Kapatma ─────────────────────────────────────────────────────────
-
-    public void close() {
-        dbExecutor.shutdown();
-        try {
-            if (!dbExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                plugin.getLogger().warning("DB executor 5 saniyede kapanmadı, zorla kapatılıyor.");
-                dbExecutor.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            dbExecutor.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
-        synchronized (connectionLock) {
-            try {
-                if (connection != null && !connection.isClosed()) {
-                    connection.close();
-                    plugin.getLogger().info("Veritabanı bağlantısı kapatıldı.");
-                }
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.WARNING, "DB kapatma hatası:", e);
-            }
-        }
     }
 }

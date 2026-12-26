@@ -11,6 +11,14 @@ trade:
   countdown-seconds: 5
   # Takas isteğinin geçerlilik süresi (saniye)
   request-timeout-seconds: 30
+  # Bir oyuncu iki istek arasında kaç saniye beklesin? 0 = bekleme yok
+  request-cooldown-seconds: 3
+  # Alacağı itemler envanterine sığmıyorsa takas başlamasın (false = sığmayan yere düşer)
+  require-inventory-space: true
+
+log:
+  # Bu günden eski takas kayıtları açılışta silinir. 0 = hiç silme
+  keep-days: 0
 
 # Renk kodu: &  |  Yer tutucular: {player} {distance} {seconds}
 messages:
@@ -20,7 +28,9 @@ messages:
   no-permission: "&cBu komutu kullanma izniniz yok."
   usage-trade: "&eKullanım: &f/trade <oyuncu> &7| &f/trade toggle"
   usage-reply: "&eKullanım: &f/tradereply accept|deny"
+  usage-log: "&eKullanım: &f/tradelog [oyuncu]"
   reloaded: "&aConfig yeniden yüklendi."
+  reload-failed: "&cconfig.yml hatalı, eski ayarlar korundu. Ayrıntı konsolda."
 
   player-not-found: "&cOyuncu bulunamadı: &e{player}"
   self-trade: "&cKendine takas isteği gönderemezsin."
@@ -30,6 +40,8 @@ messages:
   already-trading-self: "&cZaten bir takas yapıyorsun."
   already-trading-other: "&c{player} şu an başka biriyle takas yapıyor."
   already-pending: "&cBu oyuncuya zaten bekleyen bir istek var."
+  request-cooldown: "&cYeni istek için &e{seconds} &csaniye bekle."
+  cannot-trade: "&cŞu an takas yapılamıyor."
 
   request-sent: "&a{player} &eadlı oyuncuya takas isteği gönderildi."
   request-header: "  &6{player} &esana takas isteği gönderdi!"
@@ -57,12 +69,17 @@ messages:
   countdown-start: "&eTakas &6{seconds} &esaniye içinde tamamlanacak!"
   countdown-cancelled: "&eGeri sayım durduruldu, onaylar sıfırlandı."
   offer-full: "&cTakas bölgen dolu!"
+  offer-empty: "&cTakas için en az bir item konmalı."
+  no-space: "&c{player} envanterinde yeterli yer yok, onaylar sıfırlandı."
 
   trade-completed: "&aTakas başarıyla tamamlandı!"
-  trade-cancelled-close: "&cTakas iptal edildi (menü kapatıldı)."
+  trade-cancelled: "&cTakas iptal edildi."
+  trade-open-failed: "&cTakas menüsü açılamadı."
+  trade-cancelled-death: "&c{player} öldü, takas iptal edildi."
+  trade-cancelled-close: "&cTakas iptal edildi: &e{player} &cmenüyü kapattı."
   trade-cancelled-quit: "&c{player} sunucudan ayrıldı, takas iptal edildi."
   trade-cancelled-shutdown: "&cSunucu/eklenti kapatıldı, takas iptal edildi."
-  trade-cancelled-offline: "&cKarşı taraf çevrimdışı, takas iptal edildi."
 
   log-loading: "&eTakas geçmişi yükleniyor..."
+  log-error: "&cTakas geçmişi okunamadı, konsola bakın."
   log-not-found: "&cBu takas kaydı bulunamadı."

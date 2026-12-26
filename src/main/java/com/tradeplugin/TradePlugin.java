@@ -3,89 +3,116 @@ package com.tradeplugin;
 import com.tradeplugin.commands.TradeCommand;
 import com.tradeplugin.commands.TradeLogCommand;
 import com.tradeplugin.commands.TradeReplyCommand;
-import com.tradeplugin.gui.TradeGUI;
+import com.tradeplugin.gui.Menus;
 import com.tradeplugin.gui.TradeLogGUI;
+import com.tradeplugin.listeners.PlayerListener;
 import com.tradeplugin.listeners.TradeGUIListener;
-import com.tradeplugin.listeners.TradeRequestListener;
 import com.tradeplugin.managers.DatabaseManager;
 import com.tradeplugin.managers.TradeManager;
 import com.tradeplugin.util.Msg;
+import com.tradeplugin.util.Settings;
 import org.bukkit.NamespacedKey;
-import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.PluginCommand;
-import org.bukkit.command.TabCompleter;
-import org.bukkit.entity.Player;
+import org.bukkit.command.TabExecutor;
+import org.bukkit.configuration.Configuration;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.util.ArrayList;
-import java.util.UUID;
+import java.io.File;
+import java.io.IOException;
 
-/**
- * TradePlugin — Spigot / Paper / Purpur 1.16.5 – 1.21.x
- */
-public class TradePlugin extends JavaPlugin {
+/** TradePlugin — Paper / Purpur / Spigot 1.16.5 – 1.21.x */
+public final class TradePlugin extends JavaPlugin {
 
-    private static TradePlugin instance;
+    private Settings settings;
     private DatabaseManager databaseManager;
     private TradeManager tradeManager;
 
     @Override
     public void onEnable() {
-        instance = this;
-        saveDefaultConfig();
-        Msg.init(this);
+        if (!loadSettings()) {
+            // Bozuk config: dosyaya dokunmadan varsayılanlarla devam et
+            Msg.load(getConfig());
+            settings = new Settings(getConfig());
+        }
+        Menus.init(new NamespacedKey(this, "menu_button"));
 
-        TradeGUI.initDecorationKey(new NamespacedKey(this, "trade_deco"));
-        TradeLogGUI.initDecoKey(new NamespacedKey(this, "tradelog_deco"));
-
-        this.databaseManager = new DatabaseManager(this);
-        if (!databaseManager.initialize()) {
-            getLogger().severe("Veritabanı başlatılamadı, eklenti devre dışı bırakılıyor.");
+        databaseManager = new DatabaseManager(this);
+        if (!databaseManager.open()) {
+            getLogger().severe("Takas geçmişi veritabanı açılamadığı için eklenti kapatılıyor.");
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
+        databaseManager.purgeOlderThan(settings.logKeepDays);
 
-        this.tradeManager = new TradeManager(this);
-
-        TradeCommand tradeCmd = new TradeCommand(this);
-        register("trade", tradeCmd, tradeCmd);
-        TradeReplyCommand replyCmd = new TradeReplyCommand(this);
-        register("tradereply", replyCmd, replyCmd);
-        TradeLogCommand logCmd = new TradeLogCommand(this);
-        register("tradelog", logCmd, logCmd);
-
-        getServer().getPluginManager().registerEvents(new TradeRequestListener(this), this);
+        tradeManager = new TradeManager(this);
+        register("trade", new TradeCommand(this));
+        register("tradereply", new TradeReplyCommand(this));
+        register("tradelog", new TradeLogCommand(this));
+        getServer().getPluginManager().registerEvents(new PlayerListener(this), this);
         getServer().getPluginManager().registerEvents(new TradeGUIListener(this), this);
-
-        getLogger().info("TradePlugin v" + getDescription().getVersion() + " etkin. (1.16.5 - 1.21.x)");
-    }
-
-    private void register(String name, CommandExecutor exec, TabCompleter tab) {
-        PluginCommand cmd = getCommand(name);
-        if (cmd == null) {
-            getLogger().severe("plugin.yml içinde '" + name + "' komutu yok!");
-            return;
-        }
-        cmd.setExecutor(exec);
-        cmd.setTabCompleter(tab);
     }
 
     @Override
     public void onDisable() {
-        if (tradeManager != null) tradeManager.cancelAllTrades();
-
-        // Açık takas geçmişi menülerini kapat (dinleyiciler kalkınca item alınamasın)
-        for (UUID uuid : new ArrayList<>(TradeLogGUI.getOpenViewers())) {
-            Player p = getServer().getPlayer(uuid);
-            if (p != null) p.closeInventory();
-        }
-        TradeLogGUI.getOpenViewers().clear();
-
+        if (tradeManager != null) tradeManager.shutdown();
+        TradeLogGUI.closeAll();
         if (databaseManager != null) databaseManager.close();
-        getLogger().info("TradePlugin devre dışı.");
     }
 
-    public static TradePlugin getInstance() { return instance; }
+    private void register(String name, TabExecutor executor) {
+        PluginCommand cmd = getCommand(name);
+        if (cmd == null) throw new IllegalStateException("plugin.yml içinde komut yok: " + name);
+        cmd.setExecutor(executor);
+        cmd.setTabCompleter(executor);
+    }
+
+    /**
+     * config.yml'yi okur, eksik ayarları varsayılanlarıyla dosyaya ekler.
+     *
+     * @return dosya bozuksa false (eski ayarlar ve dosya olduğu gibi kalır)
+     */
+    public boolean loadSettings() {
+        saveDefaultConfig();
+        YamlConfiguration onDisk = new YamlConfiguration();
+        try {
+            onDisk.load(new File(getDataFolder(), "config.yml"));
+        } catch (IOException | InvalidConfigurationException e) {
+            getLogger().severe("config.yml okunamadı, yazım hatası var: " + e.getMessage());
+            return false;
+        }
+        reloadConfig();
+
+        Configuration defaults = getConfig().getDefaults();
+        if (defaults != null) {
+            boolean missing = false;
+            for (String key : defaults.getKeys(true)) {
+                if (!defaults.isConfigurationSection(key) && !onDisk.isSet(key)) missing = true;
+            }
+            if (missing) {
+                getConfig().options().copyDefaults(true);
+                saveConfig();
+                getLogger().info("config.yml'ye yeni ayarlar eklendi.");
+            }
+        }
+        Msg.load(getConfig());
+        settings = new Settings(getConfig());
+        return true;
+    }
+
+    /** İşi ana thread'e bir sonraki tick için bırakır; eklenti kapanıyorsa yok sayar. */
+    public void sync(Runnable job) {
+        if (!isEnabled()) return;
+        try {
+            getServer().getScheduler().runTask(this, job);
+        } catch (IllegalPluginAccessException ignored) {
+            // Tam bu sırada kapandı
+        }
+    }
+
+    public Settings getSettings() { return settings; }
     public DatabaseManager getDatabaseManager() { return databaseManager; }
     public TradeManager getTradeManager() { return tradeManager; }
 }
